@@ -5,7 +5,7 @@
 ## Layout
 - `app/`: base repo (public on GitHub as `orders-api`). Fastify + Zod + Vitest, strict TS.
 - `tasks/`: 4 task specs given to every setup (step 2)
-- `hidden-tests/`: acceptance tests the agent never sees. Private until results are published (step 2)
+- `hidden-tests/`: acceptance tests the agent never sees during a run (step 2)
 - `setups/`: A–E configs (CLAUDE.md, skill, subagents) (step 3)
 - `harness/`: run + scoring scripts (step 4)
 - `results/`: raw JSON per run + scoreboard
@@ -29,6 +29,9 @@ C and D carry the same production checklist (skill body and reviewer prompt), so
 
 ## Metrics per run
 Hidden tests passed · typecheck/lint errors · security findings · quality rubric · tokens/cost · wall time · Stan's review minutes
+
+## Results
+Write-up in LinkedIn Issue #2 of The Practitioner's Log: [LINK TO BE ADDED]. Raw per-run data is in `results/`.
 
 ## Running
 See `handoffs/experiment-harness.md` at the repo root. Short version: `node harness/preflight.mjs`, then `caffeinate -dimsu node harness/run.mjs`, then `node harness/summarize.mjs`. Results land in `results/` (JSON and patch per run, plus `scoreboard.md`).
