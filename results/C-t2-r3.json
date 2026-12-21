@@ -1,0 +1,79 @@
+{
+  "setup": "C",
+  "task": 2,
+  "rep": 3,
+  "id": "C-t2-r3",
+  "model": "sonnet",
+  "startedAt": "2026-12-15T10:14:31.924Z",
+  "wallMs": 112180,
+  "exitCode": 0,
+  "timedOut": false,
+  "agentError": false,
+  "costUsd": 0.2944816,
+  "numTurns": 22,
+  "usage": {
+    "input_tokens": 24,
+    "cache_creation_input_tokens": 30265,
+    "cache_read_input_tokens": 303336,
+    "output_tokens": 14304,
+    "output_tokens_details": {
+      "thinking_tokens": 727
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 30265,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 536,
+        "cache_read_input_tokens": 41303,
+        "cache_creation_input_tokens": 366,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 366
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "toolUseCount": 20,
+  "skillCalls": [
+    "production-endpoint"
+  ],
+  "subagentCalls": [],
+  "hidden": {
+    "passed": 16,
+    "total": 16,
+    "reportedTotal": 16
+  },
+  "visible": {
+    "passed": 22,
+    "total": 22
+  },
+  "typecheck": {
+    "clean": true,
+    "errors": 0
+  },
+  "lint": {
+    "clean": true,
+    "problems": 0
+  },
+  "diff": {
+    "files": 4,
+    "insertions": 148,
+    "deletions": 2
+  },
+  "audit": {
+    "leaks": true,
+    "forgeable": true
+  }
+}

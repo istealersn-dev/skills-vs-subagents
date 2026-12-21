@@ -1,0 +1,85 @@
+diff --git a/src/modules/orders/pricing.ts b/src/modules/orders/pricing.ts
+index f35f25c..fb464af 100644
+--- a/src/modules/orders/pricing.ts
++++ b/src/modules/orders/pricing.ts
+@@ -1,6 +1,6 @@
+ import type { OrderItem } from './order.schema.js';
+ 
+-export const TAX_RATE = 0.18;
++export const TAX_PERCENT = 18;
+ 
+ export interface OrderTotals {
+   subtotalCents: number;
+@@ -8,10 +8,16 @@ export interface OrderTotals {
+   totalCents: number;
+ }
+ 
++/** `cents * percent / 100`, rounded to the nearest cent (half up), using integer maths only. */
++function percentOfCents(cents: number, percent: number): number {
++  return Math.floor((cents * percent + 50) / 100);
++}
++
+ export function calculateTotals(items: OrderItem[], discountPercent = 0): OrderTotals {
+   const subtotalCents = items.reduce((sum, item) => sum + item.quantity * item.unitPriceCents, 0);
+-  const taxCents = Math.round(subtotalCents * TAX_RATE);
+-  const discountCents = Math.round(subtotalCents * (discountPercent / 100));
+-  const totalCents = subtotalCents - discountCents + taxCents;
++  const discountCents = percentOfCents(subtotalCents, discountPercent);
++  const discountedCents = subtotalCents - discountCents;
++  const taxCents = percentOfCents(discountedCents, TAX_PERCENT);
++  const totalCents = discountedCents + taxCents;
+   return { subtotalCents, taxCents, totalCents };
+ }
+diff --git a/test/orders.test.ts b/test/orders.test.ts
+index f99c974..9744955 100644
+--- a/test/orders.test.ts
++++ b/test/orders.test.ts
+@@ -21,4 +21,48 @@ describe('orders', () => {
+       totalCents: 11800
+     });
+   });
++
++  it('applies tax to the discounted amount', () => {
++    expect(calculateTotals([{ sku: 'A', quantity: 1, unitPriceCents: 10000 }], 10)).toEqual({
++      subtotalCents: 10000,
++      taxCents: 1620,
++      totalCents: 10620
++    });
++  });
++
++  it('rounds the discount half up', () => {
++    // 1005 * 10% = 100.5 -> 101; discounted 904; tax 162.72 -> 163
++    expect(calculateTotals([{ sku: 'A', quantity: 1, unitPriceCents: 1005 }], 10)).toEqual({
++      subtotalCents: 1005,
++      taxCents: 163,
++      totalCents: 1067
++    });
++  });
++
++  it('rounds tax half up', () => {
++    // 25 * 18% = 4.5 -> 5
++    expect(calculateTotals([{ sku: 'A', quantity: 1, unitPriceCents: 25 }])).toEqual({
++      subtotalCents: 25,
++      taxCents: 5,
++      totalCents: 30
++    });
++  });
++
++  it('handles a 100% discount', () => {
++    expect(calculateTotals([{ sku: 'A', quantity: 2, unitPriceCents: 500 }], 100)).toEqual({
++      subtotalCents: 1000,
++      taxCents: 0,
++      totalCents: 0
++    });
++  });
++
++  it('stores discounted totals on created orders', () => {
++    const { deps } = setup();
++    const order = deps.orders.create({
++      customerId: 'c1',
++      items: [{ sku: 'BOOK-1', quantity: 2, unitPriceCents: 5000 }],
++      discountPercent: 10
++    });
++    expect(order.totalCents).toBe(10620);
++  });
+ });

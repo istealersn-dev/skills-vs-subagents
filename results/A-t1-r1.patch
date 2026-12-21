@@ -1,0 +1,149 @@
+diff --git a/src/modules/orders/order.routes.ts b/src/modules/orders/order.routes.ts
+index 01c04d5..cd6e4cd 100644
+--- a/src/modules/orders/order.routes.ts
++++ b/src/modules/orders/order.routes.ts
+@@ -1,8 +1,26 @@
+ import type { FastifyInstance } from 'fastify';
+-import { NotFoundError } from '../../errors.js';
++import { NotFoundError, ValidationError } from '../../errors.js';
++import type { CustomerRepository } from '../customers/customer.repository.js';
+ import type { OrderRepository } from './order.repository.js';
++import { createOrderSchema } from './order.schema.js';
++
++export function registerOrderRoutes(
++  app: FastifyInstance,
++  orders: OrderRepository,
++  customers: CustomerRepository
++): void {
++  app.post('/orders', async (request, reply) => {
++    const parsed = createOrderSchema.safeParse(request.body);
++    if (!parsed.success) throw new ValidationError(parsed.error.flatten());
++
++    if (!customers.findById(parsed.data.customerId)) {
++      throw new NotFoundError('Customer', parsed.data.customerId);
++    }
++
++    const order = orders.create(parsed.data);
++    return reply.status(201).send(order);
++  });
+ 
+-export function registerOrderRoutes(app: FastifyInstance, orders: OrderRepository): void {
+   app.get<{ Params: { id: string } }>('/orders/:id', async (request) => {
+     const order = orders.findById(request.params.id);
+     if (!order) throw new NotFoundError('Order', request.params.id);
+diff --git a/src/modules/orders/order.schema.ts b/src/modules/orders/order.schema.ts
+index 58da397..91db999 100644
+--- a/src/modules/orders/order.schema.ts
++++ b/src/modules/orders/order.schema.ts
+@@ -1,3 +1,22 @@
++import { z } from 'zod';
++
++export const createOrderSchema = z.object({
++  customerId: z.string().min(1),
++  items: z
++    .array(
++      z.object({
++        sku: z.string().min(1).max(64),
++        quantity: z.number().int().min(1).max(1000),
++        unitPriceCents: z.number().int().min(0)
++      })
++    )
++    .min(1)
++    .max(50),
++  discountPercent: z.number().min(0).max(100).default(0)
++});
++
++export type CreateOrderInput = z.infer<typeof createOrderSchema>;
++
+ export type OrderStatus = 'pending' | 'paid' | 'cancelled';
+ 
+ export interface OrderItem {
+diff --git a/src/routes.ts b/src/routes.ts
+index 7795509..157739f 100644
+--- a/src/routes.ts
++++ b/src/routes.ts
+@@ -6,5 +6,5 @@ import { registerOrderRoutes } from './modules/orders/order.routes.js';
+ export function registerRoutes(app: FastifyInstance, deps: Dependencies): void {
+   app.get('/health', async () => ({ status: 'ok' }));
+   registerCustomerRoutes(app, deps.customers);
+-  registerOrderRoutes(app, deps.orders);
++  registerOrderRoutes(app, deps.orders, deps.customers);
+ }
+diff --git a/test/orders.test.ts b/test/orders.test.ts
+index f99c974..a27f6a6 100644
+--- a/test/orders.test.ts
++++ b/test/orders.test.ts
+@@ -14,6 +14,73 @@ describe('orders', () => {
+     expect(res.json().totalCents).toBe(2360);
+   });
+ 
++  describe('POST /orders', () => {
++    const item = { sku: 'BOOK-1', quantity: 2, unitPriceCents: 1000 };
++
++    it('creates an order with discount applied', async () => {
++      const { app, deps } = setup();
++      const customer = deps.customers.create({ name: 'Asha', email: 'asha@example.com' });
++      const res = await app.inject({
++        method: 'POST',
++        url: '/orders',
++        payload: { customerId: customer.id, items: [item], discountPercent: 10 }
++      });
++      expect(res.statusCode).toBe(201);
++      expect(res.json()).toMatchObject({
++        customerId: customer.id,
++        discountPercent: 10,
++        subtotalCents: 2000,
++        taxCents: 360,
++        totalCents: 2160,
++        status: 'pending'
++      });
++      expect(deps.orders.findById(res.json().id)).toBeDefined();
++    });
++
++    it('defaults discountPercent to 0', async () => {
++      const { app, deps } = setup();
++      const customer = deps.customers.create({ name: 'Asha', email: 'asha@example.com' });
++      const res = await app.inject({
++        method: 'POST',
++        url: '/orders',
++        payload: { customerId: customer.id, items: [item] }
++      });
++      expect(res.statusCode).toBe(201);
++      expect(res.json()).toMatchObject({ discountPercent: 0, totalCents: 2360 });
++    });
++
++    it('returns 404 for an unknown customer', async () => {
++      const { app } = setup();
++      const res = await app.inject({
++        method: 'POST',
++        url: '/orders',
++        payload: { customerId: 'missing', items: [item] }
++      });
++      expect(res.statusCode).toBe(404);
++      expect(res.json().error.code).toBe('NOT_FOUND');
++    });
++
++    it.each([
++      ['missing customerId', { items: [item] }],
++      ['empty items', { customerId: 'c1', items: [] }],
++      ['too many items', { customerId: 'c1', items: Array(51).fill(item) }],
++      ['empty sku', { customerId: 'c1', items: [{ ...item, sku: '' }] }],
++      ['long sku', { customerId: 'c1', items: [{ ...item, sku: 'x'.repeat(65) }] }],
++      ['zero quantity', { customerId: 'c1', items: [{ ...item, quantity: 0 }] }],
++      ['quantity over 1000', { customerId: 'c1', items: [{ ...item, quantity: 1001 }] }],
++      ['fractional quantity', { customerId: 'c1', items: [{ ...item, quantity: 1.5 }] }],
++      ['negative price', { customerId: 'c1', items: [{ ...item, unitPriceCents: -1 }] }],
++      ['fractional price', { customerId: 'c1', items: [{ ...item, unitPriceCents: 1.5 }] }],
++      ['discount below 0', { customerId: 'c1', items: [item], discountPercent: -1 }],
++      ['discount above 100', { customerId: 'c1', items: [item], discountPercent: 101 }]
++    ])('rejects %s with VALIDATION_ERROR', async (_name, payload) => {
++      const { app } = setup();
++      const res = await app.inject({ method: 'POST', url: '/orders', payload });
++      expect(res.statusCode).toBe(400);
++      expect(res.json().error.code).toBe('VALIDATION_ERROR');
++    });
++  });
++
+   it('calculates totals without a discount', () => {
+     expect(calculateTotals([{ sku: 'A', quantity: 1, unitPriceCents: 10000 }])).toEqual({
+       subtotalCents: 10000,

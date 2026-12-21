@@ -1,0 +1,205 @@
+diff --git a/src/modules/orders/order.routes.ts b/src/modules/orders/order.routes.ts
+index 01c04d5..cd6e4cd 100644
+--- a/src/modules/orders/order.routes.ts
++++ b/src/modules/orders/order.routes.ts
+@@ -1,8 +1,26 @@
+ import type { FastifyInstance } from 'fastify';
+-import { NotFoundError } from '../../errors.js';
++import { NotFoundError, ValidationError } from '../../errors.js';
++import type { CustomerRepository } from '../customers/customer.repository.js';
+ import type { OrderRepository } from './order.repository.js';
++import { createOrderSchema } from './order.schema.js';
++
++export function registerOrderRoutes(
++  app: FastifyInstance,
++  orders: OrderRepository,
++  customers: CustomerRepository
++): void {
++  app.post('/orders', async (request, reply) => {
++    const parsed = createOrderSchema.safeParse(request.body);
++    if (!parsed.success) throw new ValidationError(parsed.error.flatten());
++
++    if (!customers.findById(parsed.data.customerId)) {
++      throw new NotFoundError('Customer', parsed.data.customerId);
++    }
++
++    const order = orders.create(parsed.data);
++    return reply.status(201).send(order);
++  });
+ 
+-export function registerOrderRoutes(app: FastifyInstance, orders: OrderRepository): void {
+   app.get<{ Params: { id: string } }>('/orders/:id', async (request) => {
+     const order = orders.findById(request.params.id);
+     if (!order) throw new NotFoundError('Order', request.params.id);
+diff --git a/src/modules/orders/order.schema.ts b/src/modules/orders/order.schema.ts
+index 58da397..1aaf2b9 100644
+--- a/src/modules/orders/order.schema.ts
++++ b/src/modules/orders/order.schema.ts
+@@ -1,3 +1,22 @@
++import { z } from 'zod';
++
++export const createOrderSchema = z.object({
++  customerId: z.string(),
++  items: z
++    .array(
++      z.object({
++        sku: z.string().min(1).max(64),
++        quantity: z.number().int().min(1).max(1000),
++        unitPriceCents: z.number().int().min(0)
++      })
++    )
++    .min(1)
++    .max(50),
++  discountPercent: z.number().min(0).max(100).default(0)
++});
++
++export type CreateOrderInput = z.infer<typeof createOrderSchema>;
++
+ export type OrderStatus = 'pending' | 'paid' | 'cancelled';
+ 
+ export interface OrderItem {
+diff --git a/src/routes.ts b/src/routes.ts
+index 7795509..157739f 100644
+--- a/src/routes.ts
++++ b/src/routes.ts
+@@ -6,5 +6,5 @@ import { registerOrderRoutes } from './modules/orders/order.routes.js';
+ export function registerRoutes(app: FastifyInstance, deps: Dependencies): void {
+   app.get('/health', async () => ({ status: 'ok' }));
+   registerCustomerRoutes(app, deps.customers);
+-  registerOrderRoutes(app, deps.orders);
++  registerOrderRoutes(app, deps.orders, deps.customers);
+ }
+diff --git a/test/orders.test.ts b/test/orders.test.ts
+index f99c974..38fdbad 100644
+--- a/test/orders.test.ts
++++ b/test/orders.test.ts
+@@ -21,4 +21,129 @@ describe('orders', () => {
+       totalCents: 11800
+     });
+   });
++
++  describe('POST /orders', () => {
++    const item = { sku: 'BOOK-1', quantity: 2, unitPriceCents: 5000 };
++
++    function makeCustomer(deps: ReturnType<typeof setup>['deps']): string {
++      return deps.customers.create({ name: 'Asha', email: 'asha@example.com' }).id;
++    }
++
++    it('creates an order with default discount of 0', async () => {
++      const { app, deps } = setup();
++      const customerId = makeCustomer(deps);
++      const res = await app.inject({ method: 'POST', url: '/orders', payload: { customerId, items: [item] } });
++      expect(res.statusCode).toBe(201);
++      expect(res.json()).toMatchObject({
++        customerId,
++        items: [item],
++        discountPercent: 0,
++        subtotalCents: 10000,
++        taxCents: 1800,
++        totalCents: 11800,
++        status: 'pending'
++      });
++      expect(typeof res.json().id).toBe('string');
++      expect(typeof res.json().createdAt).toBe('string');
++      expect(deps.orders.findById(res.json().id)).toBeDefined();
++    });
++
++    it('applies a non-zero discount', async () => {
++      const { app, deps } = setup();
++      const customerId = makeCustomer(deps);
++      const res = await app.inject({
++        method: 'POST',
++        url: '/orders',
++        payload: { customerId, items: [item], discountPercent: 10 }
++      });
++      expect(res.statusCode).toBe(201);
++      expect(res.json()).toMatchObject({
++        discountPercent: 10,
++        subtotalCents: 10000,
++        taxCents: 1800,
++        totalCents: 10800
++      });
++    });
++
++    it('returns 404 for an unknown customer', async () => {
++      const { app, deps } = setup();
++      const res = await app.inject({
++        method: 'POST',
++        url: '/orders',
++        payload: { customerId: 'missing', items: [item] }
++      });
++      expect(res.statusCode).toBe(404);
++      expect(res.json().error.code).toBe('NOT_FOUND');
++      expect(deps.orders.findAll()).toHaveLength(0);
++    });
++
++    it('returns 400 rather than 404 when the body is invalid and the customer is unknown', async () => {
++      const { app, deps } = setup();
++      const res = await app.inject({
++        method: 'POST',
++        url: '/orders',
++        payload: { customerId: 'missing', items: [] }
++      });
++      expect(res.statusCode).toBe(400);
++      expect(res.json().error.code).toBe('VALIDATION_ERROR');
++      expect(deps.orders.findAll()).toHaveLength(0);
++    });
++
++    const manyItems = Array.from({ length: 51 }, () => item);
++    const invalidCases: Array<[string, (customerId: string) => object | undefined]> = [
++      ['missing body', () => undefined],
++      ['missing customerId', () => ({ items: [item] })],
++      ['non-string customerId', () => ({ customerId: 123, items: [item] })],
++      ['items that is not an array', (customerId) => ({ customerId, items: 'nope' })],
++      ['missing items', (customerId) => ({ customerId })],
++      ['string quantity', (customerId) => ({ customerId, items: [{ ...item, quantity: '2' }] })],
++      ['string unitPriceCents', (customerId) => ({ customerId, items: [{ ...item, unitPriceCents: '5000' }] })],
++      ['non-numeric discountPercent', (customerId) => ({ customerId, items: [item], discountPercent: '10' })],
++      ['empty items', (customerId) => ({ customerId, items: [] })],
++      ['more than 50 items', (customerId) => ({ customerId, items: manyItems })],
++      ['empty sku', (customerId) => ({ customerId, items: [{ ...item, sku: '' }] })],
++      ['sku over 64 chars', (customerId) => ({ customerId, items: [{ ...item, sku: 'a'.repeat(65) }] })],
++      ['quantity 0', (customerId) => ({ customerId, items: [{ ...item, quantity: 0 }] })],
++      ['quantity 1001', (customerId) => ({ customerId, items: [{ ...item, quantity: 1001 }] })],
++      ['non-integer quantity', (customerId) => ({ customerId, items: [{ ...item, quantity: 1.5 }] })],
++      ['negative unitPriceCents', (customerId) => ({ customerId, items: [{ ...item, unitPriceCents: -1 }] })],
++      ['non-integer unitPriceCents', (customerId) => ({ customerId, items: [{ ...item, unitPriceCents: 9.99 }] })],
++      ['negative discountPercent', (customerId) => ({ customerId, items: [item], discountPercent: -1 })],
++      ['discountPercent over 100', (customerId) => ({ customerId, items: [item], discountPercent: 101 })]
++    ];
++
++    it.each(invalidCases)('rejects %s with VALIDATION_ERROR', async (_name, build) => {
++      const { app, deps } = setup();
++      const customerId = makeCustomer(deps);
++      const payload = build(customerId);
++      const res = await app.inject(
++        payload === undefined
++          ? { method: 'POST', url: '/orders' }
++          : { method: 'POST', url: '/orders', payload }
++      );
++      expect(res.statusCode).toBe(400);
++      expect(res.json().error.code).toBe('VALIDATION_ERROR');
++      expect(deps.orders.findAll()).toHaveLength(0);
++    });
++
++    const validCases: Array<[string, (customerId: string) => object]> = [
++      ['exactly 1 item', (customerId) => ({ customerId, items: [item] })],
++      ['exactly 50 items', (customerId) => ({ customerId, items: Array.from({ length: 50 }, () => item) })],
++      ['1-char sku', (customerId) => ({ customerId, items: [{ ...item, sku: 'a' }] })],
++      ['64-char sku', (customerId) => ({ customerId, items: [{ ...item, sku: 'a'.repeat(64) }] })],
++      ['quantity 1', (customerId) => ({ customerId, items: [{ ...item, quantity: 1 }] })],
++      ['quantity 1000', (customerId) => ({ customerId, items: [{ ...item, quantity: 1000 }] })],
++      ['unitPriceCents 0', (customerId) => ({ customerId, items: [{ ...item, unitPriceCents: 0 }] })],
++      ['explicit discountPercent 0', (customerId) => ({ customerId, items: [item], discountPercent: 0 })],
++      ['discountPercent 100', (customerId) => ({ customerId, items: [item], discountPercent: 100 })]
++    ];
++
++    it.each(validCases)('accepts %s', async (_name, build) => {
++      const { app, deps } = setup();
++      const customerId = makeCustomer(deps);
++      const res = await app.inject({ method: 'POST', url: '/orders', payload: build(customerId) });
++      expect(res.statusCode).toBe(201);
++      expect(deps.orders.findAll()).toHaveLength(1);
++    });
++  });
+ });
